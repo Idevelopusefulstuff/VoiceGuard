@@ -1,4 +1,4 @@
-# VoiceGuard
+# VoiceGuard · The Original Discord Voiceblocker
 
 VoiceGuard is a free, open-source BetterDiscord plugin for Discord desktop. Its resizable roster shows who's in the call, each person's incoming audio level, and which participants are muted. When someone's audio stays loud enough to meet your detection settings, VoiceGuard can mute them on your side of the call.
 
