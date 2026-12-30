@@ -2219,7 +2219,9 @@ module.exports = class VoiceGuard {
                     const raw = this.clamp(rawSignal.level);
                     const detected = rawSignal.detected === true;
                     const activeNow = detected || raw >= this.settings.threshold;
-                    const previous = this.signals.get(userId) || {
+                    const priorSignal = this.signals.get(userId);
+                    // Missing RTP is not measured silence; discard stale display history.
+                    const previous = (mapped && priorSignal?.mapped ? priorSignal : null) || {
                         raw: 0,
                         level: 0,
                         detected: false,

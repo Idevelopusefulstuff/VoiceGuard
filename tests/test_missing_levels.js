@@ -1,0 +1,6 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const s={require,__dirname,process,console};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'test_voiceguard_ui_edges.js'),'utf8').split('const cases = [')[0]+'\nglobalThis.fixture=fresh;',s);
+let failed=0;for(const [name,fn] of Object.entries({
+missing(f){f.setInbound({[f.aliceId]:[{audioLevel:.8}]});f.plugin.start();f.step();assert(f.plugin.signals.get(f.aliceId).peak>0);f.setInbound({});f.step();const v=f.plugin.signals.get(f.aliceId);assert.equal(v.mapped,false);assert.equal(v.peak,0);assert.equal(v.level,0);assert.equal(v.active,false)},
+reconnect(f){f.setInbound({[f.aliceId]:[{audioLevel:.8}]});f.plugin.start();f.step();f.connection.connectionState='DISCONNECTED';f.step();f.connection.connectionState='CONNECTED';f.setInbound({[f.aliceId]:[{audioLevel:0}]});f.step();const v=f.plugin.signals.get(f.aliceId);assert.equal(v.mapped,true);assert.equal(v.peak,0);assert.equal(v.level,0)}
+})){const f=s.fixture();try{fn(f);assert.equal(f.networkCalls(),0);console.log(name+' PASS')}catch(e){failed++;console.log(name+' FAIL '+e.message)}finally{f.plugin.stop()}}process.exitCode=failed?1:0;
