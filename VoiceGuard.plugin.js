@@ -2164,11 +2164,30 @@ module.exports = class VoiceGuard {
             const users = this.mediaCounters?.get(connection);
             if (users) for (const id of users.keys()) if (!currentUsers.has(id)) users.delete(id);
         }
+        const owners = new WeakMap();
+        const ambiguous = new WeakSet();
+        const entries = new Map();
+        for (const connection of signalConnections) {
+            const byUser = new Map();
+            entries.set(connection, byUser);
+            for (const userId of userIds) {
+                const entry = this.inboundEntry(connection?.stats?.rtp?.inbound, userId);
+                const rows = Array.isArray(entry) ? entry.flat(2) : [entry];
+                byUser.set(userId, {entry, rows});
+                for (const row of rows) {
+                    if (!row || typeof row !== "object") continue;
+                    if (owners.has(row) && owners.get(row) !== userId) ambiguous.add(row);
+                    owners.set(row, userId);
+                }
+            }
+        }
         for (const userId of userIds) {
             let merged = null;
             for (const connection of signalConnections) {
-                const inbound = connection?.stats?.rtp?.inbound;
-                const entry = this.inboundEntry(inbound, userId);
+                const {entry, rows} = entries.get(connection).get(userId);
+                if (rows.some(row => row && typeof row === "object" &&
+                    (ambiguous.has(row) || ["userId", "participantUserId"].some(key =>
+                        row[key] != null && String(row[key]) !== userId)))) continue;
                 if (!this.counterFresh(connection, userId, entry)) continue;
                 const signal = this.signalFromEntry(entry);
                 if (!signal) continue;
