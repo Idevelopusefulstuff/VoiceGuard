@@ -2096,6 +2096,22 @@ module.exports = class VoiceGuard {
         return hasAudioLevel ? { level, detected } : null;
     }
 
+    counterFresh(connection, userId, entry) {
+        const rows = Array.isArray(entry) ? entry.flat(2) : [entry];
+        const keys = ["packetsReceived", "totalSamplesDuration", "totalAudioEnergy"];
+        const candidates = rows.filter(x => x && typeof x === "object" && keys.some(k => Object.hasOwn(x, k)));
+        if (!candidates.length) return true; // Legacy mapping: freshness unknown.
+        if (rows.length !== 1 || candidates.length !== 1) return false;
+        const counters = keys.map(k => candidates[0][k]);
+        if (!counters.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) return false;
+        this.mediaCounters ||= new WeakMap();
+        let users = this.mediaCounters.get(connection);
+        if (!users) { users = new Map(); this.mediaCounters.set(connection, users); }
+        const previous = users.get(userId);
+        users.set(userId, counters);
+        return !!previous && counters[0] > previous[0] && counters[1] > previous[1] && counters[2] >= previous[2];
+    }
+
     readRtpSignals(userIds) {
         const telemetry = this.emptyTelemetry("MediaEngineStore unavailable");
         telemetry.sampledAt = Date.now();
@@ -2143,11 +2159,18 @@ module.exports = class VoiceGuard {
         telemetry.inboundEntries = signalConnections.reduce((count, connection) => {
             return count + this.collectionValues(connection?.stats?.rtp?.inbound).length;
         }, 0);
+        const currentUsers = new Set(userIds);
+        for (const connection of signalConnections) {
+            const users = this.mediaCounters?.get(connection);
+            if (users) for (const id of users.keys()) if (!currentUsers.has(id)) users.delete(id);
+        }
         for (const userId of userIds) {
             let merged = null;
             for (const connection of signalConnections) {
                 const inbound = connection?.stats?.rtp?.inbound;
-                const signal = this.signalFromEntry(this.inboundEntry(inbound, userId));
+                const entry = this.inboundEntry(inbound, userId);
+                if (!this.counterFresh(connection, userId, entry)) continue;
+                const signal = this.signalFromEntry(entry);
                 if (!signal) continue;
                 merged = {
                     level: Math.max(merged?.level || 0, signal.level),
