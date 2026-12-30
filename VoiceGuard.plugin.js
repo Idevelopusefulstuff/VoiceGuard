@@ -1139,7 +1139,8 @@ module.exports = class VoiceGuard {
         if (!record) return null;
         if (record.detectorVersion !== this.detectorProfile || record.rememberedMute !== true) return null;
         const maxAge = this.settings.offenseRetentionDays * 86400000;
-        return Date.now() - Number(record.lastOffenseAt || 0) <= maxAge ? record : null;
+        const age = Date.now() - Number(record.lastOffenseAt || 0);
+        return Number.isFinite(age) && age >= 0 && age <= maxAge ? record : null;
     }
 
     syncMembership(channelId, userIds, now) {

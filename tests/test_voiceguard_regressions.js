@@ -26,6 +26,18 @@ function fresh() {
 }
 
 const cases = {
+    "remembered mute rejects future timestamps"(f) {
+        const p = f.plugin;
+        p.settings.rememberOffenders = true;
+        f.setNow(100000);
+        const record = {detectorVersion: p.detectorProfile, rememberedMute: true, lastOffenseAt: 100001};
+        p.offenses[f.aliceId] = record;
+        assert.equal(p.offenseFor(f.aliceId), null);
+        record.lastOffenseAt = 100000;
+        assert.equal(p.offenseFor(f.aliceId), record);
+        record.lastOffenseAt = Infinity;
+        assert.equal(p.offenseFor(f.aliceId), null);
+    },
     "display switches independently remove their optional elements"(f) {
         f.plugin.togglePolicyMenu(f.aliceId);
         const options = [
