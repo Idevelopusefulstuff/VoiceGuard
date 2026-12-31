@@ -2067,14 +2067,15 @@ module.exports = class VoiceGuard {
         return undefined;
     }
 
-    signalFromEntry(entry) {
-        if (entry === undefined || entry === null) return null;
-        let items;
-        if (Array.isArray(entry)) items = entry.flat(2);
-        else if (entry instanceof Map || entry instanceof Set) items = Array.from(entry.values());
-        else if (typeof entry === "object" && ("audioLevel" in entry || "audioDetected" in entry)) items = [entry];
-        else items = this.collectionValues(entry);
+    rtpEntryRows(entry) {
+        if (entry === undefined || entry === null) return [];
+        if (Array.isArray(entry)) return entry.flat(2);
+        if (entry instanceof Map || entry instanceof Set) return Array.from(entry.values());
+        if (typeof entry === "object" && ("audioLevel" in entry || "audioDetected" in entry)) return [entry];
+        return this.collectionValues(entry);
+    }
 
+    signalFromEntry(entry, items = this.rtpEntryRows(entry)) {
         let level = 0;
         let detected = false;
         let hasAudioLevel = false;
@@ -2096,9 +2097,11 @@ module.exports = class VoiceGuard {
         return hasAudioLevel ? { level, detected } : null;
     }
 
-    counterFresh(connection, userId, entry) {
-        const rows = Array.isArray(entry) ? entry.flat(2) : [entry];
+    counterFresh(connection, userId, entry, rows = this.rtpEntryRows(entry)) {
         const keys = ["packetsReceived", "totalSamplesDuration", "totalAudioEnergy"];
+        // Wrapper counters do not establish freshness of any different inner row.
+        if (entry && typeof entry === "object" && !rows.includes(entry) &&
+            keys.some(k => Object.hasOwn(entry, k))) return false;
         const candidates = rows.filter(x => x && typeof x === "object" && keys.some(k => Object.hasOwn(x, k)));
         if (!candidates.length) return true; // Legacy mapping: freshness unknown.
         if (rows.length !== 1 || candidates.length !== 1) return false;
@@ -2172,9 +2175,13 @@ module.exports = class VoiceGuard {
             entries.set(connection, byUser);
             for (const userId of userIds) {
                 const entry = this.inboundEntry(connection?.stats?.rtp?.inbound, userId);
-                const rows = Array.isArray(entry) ? entry.flat(2) : [entry];
-                byUser.set(userId, {entry, rows});
-                for (const row of rows) {
+                const rows = this.rtpEntryRows(entry);
+                // Retain the non-array container's existing identity/alias checks
+                // and apply them to the same rows we actually read as signals.
+                const identityRows = entry && typeof entry === "object" && !Array.isArray(entry)
+                    ? [entry, ...rows] : rows;
+                byUser.set(userId, {entry, rows, identityRows});
+                for (const row of identityRows) {
                     if (!row || typeof row !== "object") continue;
                     if (owners.has(row) && owners.get(row) !== userId) ambiguous.add(row);
                     owners.set(row, userId);
@@ -2184,12 +2191,12 @@ module.exports = class VoiceGuard {
         for (const userId of userIds) {
             let merged = null;
             for (const connection of signalConnections) {
-                const {entry, rows} = entries.get(connection).get(userId);
-                if (rows.some(row => row && typeof row === "object" &&
+                const {entry, rows, identityRows} = entries.get(connection).get(userId);
+                if (identityRows.some(row => row && typeof row === "object" &&
                     (ambiguous.has(row) || ["userId", "participantUserId"].some(key =>
                         row[key] != null && String(row[key]) !== userId)))) continue;
-                if (!this.counterFresh(connection, userId, entry)) continue;
-                const signal = this.signalFromEntry(entry);
+                if (!this.counterFresh(connection, userId, entry, rows)) continue;
+                const signal = this.signalFromEntry(entry, rows);
                 if (!signal) continue;
                 merged = {
                     level: Math.max(merged?.level || 0, signal.level),
