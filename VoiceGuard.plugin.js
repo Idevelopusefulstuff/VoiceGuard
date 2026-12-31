@@ -1139,7 +1139,8 @@ module.exports = class VoiceGuard {
         if (!record) return null;
         if (record.detectorVersion !== this.detectorProfile || record.rememberedMute !== true) return null;
         const maxAge = this.settings.offenseRetentionDays * 86400000;
-        return Date.now() - Number(record.lastOffenseAt || 0) <= maxAge ? record : null;
+        const age = Date.now() - Number(record.lastOffenseAt || 0);
+        return Number.isFinite(age) && age >= 0 && age <= maxAge ? record : null;
     }
 
     syncMembership(channelId, userIds, now) {
@@ -2066,14 +2067,15 @@ module.exports = class VoiceGuard {
         return undefined;
     }
 
-    signalFromEntry(entry) {
-        if (entry === undefined || entry === null) return null;
-        let items;
-        if (Array.isArray(entry)) items = entry.flat(2);
-        else if (entry instanceof Map || entry instanceof Set) items = Array.from(entry.values());
-        else if (typeof entry === "object" && ("audioLevel" in entry || "audioDetected" in entry)) items = [entry];
-        else items = this.collectionValues(entry);
+    rtpEntryRows(entry) {
+        if (entry === undefined || entry === null) return [];
+        if (Array.isArray(entry)) return entry.flat(2);
+        if (entry instanceof Map || entry instanceof Set) return Array.from(entry.values());
+        if (typeof entry === "object" && ("audioLevel" in entry || "audioDetected" in entry)) return [entry];
+        return this.collectionValues(entry);
+    }
 
+    signalFromEntry(entry, items = this.rtpEntryRows(entry)) {
         let level = 0;
         let detected = false;
         let hasAudioLevel = false;
@@ -2093,6 +2095,24 @@ module.exports = class VoiceGuard {
             }
         }
         return hasAudioLevel ? { level, detected } : null;
+    }
+
+    counterFresh(connection, userId, entry, rows = this.rtpEntryRows(entry)) {
+        const keys = ["packetsReceived", "totalSamplesDuration", "totalAudioEnergy"];
+        // Wrapper counters do not establish freshness of any different inner row.
+        if (entry && typeof entry === "object" && !rows.includes(entry) &&
+            keys.some(k => Object.hasOwn(entry, k))) return false;
+        const candidates = rows.filter(x => x && typeof x === "object" && keys.some(k => Object.hasOwn(x, k)));
+        if (!candidates.length) return true; // Legacy mapping: freshness unknown.
+        if (rows.length !== 1 || candidates.length !== 1) return false;
+        const counters = keys.map(k => candidates[0][k]);
+        if (!counters.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) return false;
+        this.mediaCounters ||= new WeakMap();
+        let users = this.mediaCounters.get(connection);
+        if (!users) { users = new Map(); this.mediaCounters.set(connection, users); }
+        const previous = users.get(userId);
+        users.set(userId, counters);
+        return !!previous && counters[0] > previous[0] && counters[1] > previous[1] && counters[2] >= previous[2];
     }
 
     readRtpSignals(userIds) {
@@ -2142,11 +2162,41 @@ module.exports = class VoiceGuard {
         telemetry.inboundEntries = signalConnections.reduce((count, connection) => {
             return count + this.collectionValues(connection?.stats?.rtp?.inbound).length;
         }, 0);
+        const currentUsers = new Set(userIds);
+        for (const connection of signalConnections) {
+            const users = this.mediaCounters?.get(connection);
+            if (users) for (const id of users.keys()) if (!currentUsers.has(id)) users.delete(id);
+        }
+        const owners = new WeakMap();
+        const ambiguous = new WeakSet();
+        const entries = new Map();
+        for (const connection of signalConnections) {
+            const byUser = new Map();
+            entries.set(connection, byUser);
+            for (const userId of userIds) {
+                const entry = this.inboundEntry(connection?.stats?.rtp?.inbound, userId);
+                const rows = this.rtpEntryRows(entry);
+                // Retain the non-array container's existing identity/alias checks
+                // and apply them to the same rows we actually read as signals.
+                const identityRows = entry && typeof entry === "object" && !Array.isArray(entry)
+                    ? [entry, ...rows] : rows;
+                byUser.set(userId, {entry, rows, identityRows});
+                for (const row of identityRows) {
+                    if (!row || typeof row !== "object") continue;
+                    if (owners.has(row) && owners.get(row) !== userId) ambiguous.add(row);
+                    owners.set(row, userId);
+                }
+            }
+        }
         for (const userId of userIds) {
             let merged = null;
             for (const connection of signalConnections) {
-                const inbound = connection?.stats?.rtp?.inbound;
-                const signal = this.signalFromEntry(this.inboundEntry(inbound, userId));
+                const {entry, rows, identityRows} = entries.get(connection).get(userId);
+                if (identityRows.some(row => row && typeof row === "object" &&
+                    (ambiguous.has(row) || ["userId", "participantUserId"].some(key =>
+                        row[key] != null && String(row[key]) !== userId)))) continue;
+                if (!this.counterFresh(connection, userId, entry, rows)) continue;
+                const signal = this.signalFromEntry(entry, rows);
                 if (!signal) continue;
                 merged = {
                     level: Math.max(merged?.level || 0, signal.level),
@@ -2218,7 +2268,9 @@ module.exports = class VoiceGuard {
                     const raw = this.clamp(rawSignal.level);
                     const detected = rawSignal.detected === true;
                     const activeNow = detected || raw >= this.settings.threshold;
-                    const previous = this.signals.get(userId) || {
+                    const priorSignal = this.signals.get(userId);
+                    // Missing RTP is not measured silence; discard stale display history.
+                    const previous = (mapped && priorSignal?.mapped ? priorSignal : null) || {
                         raw: 0,
                         level: 0,
                         detected: false,
